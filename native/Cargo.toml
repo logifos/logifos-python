@@ -1,0 +1,22 @@
+[package]
+publish = false
+name = "logifos-native"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Ribose Inc. <open.source@ribose.com>"]
+
+[lib]
+name = "_logifos_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The engine transport with its PyO3 bindings, pinned to the engine revision.
+logifos-ffi = { git = "https://github.com/logifos/logifos-rs", rev = "661923ea6f62e6f44ac61f857ef9e0078af39b43", features = [
+    "python-extension",
+] }
+pyo3 = { version = "0.25", features = ["extension-module"] }
+
+[profile.release]
+codegen-units = 1
+lto = true

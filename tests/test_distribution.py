@@ -29,16 +29,19 @@ class DistributionSmoke(unittest.TestCase):
         cls.addClassCleanup(cls.wheel.close)
         cls.names = cls.wheel.namelist()
 
-    def test_wheel_contains_only_runtime_and_distribution_metadata(self):
+    def test_wheel_contains_the_runtime_extension_and_metadata(self):
         self.assertEqual(len(self.names), len(set(self.names)), "duplicate wheel paths")
-        licenses = [name for name in self.names if name in (
-            DIST_INFO + "LICENSE.txt", DIST_INFO + "licenses/LICENSE.txt"
-        )]
+        licenses = [name for name in self.names if name == DIST_INFO + "licenses/LICENSE.txt"]
         self.assertEqual(len(licenses), 1, "wheel must carry the MIT notice")
-        expected = {"logifos/__init__.py", "logifos/_runtime.py", licenses[0]}
-        expected.update(DIST_INFO + name for name in (
-            "METADATA", "WHEEL", "top_level.txt", "RECORD"
-        ))
+        extensions = [name for name in self.names
+                      if name.startswith("logifos/_logifos_native.")
+                      and name.endswith((".so", ".pyd"))]
+        self.assertEqual(len(extensions), 1, "wheel must carry the compiled extension")
+        sboms = [name for name in self.names if name.startswith(DIST_INFO + "sboms/")]
+        self.assertLessEqual(len(sboms), 1)
+        expected = {"logifos/__init__.py", "logifos/_runtime.py", extensions[0], licenses[0]}
+        expected.update(DIST_INFO + name for name in ("METADATA", "WHEEL", "RECORD"))
+        expected.update(sboms)
         self.assertEqual(set(self.names), expected)
         self.assertEqual(hashlib.sha256(self.wheel.read(licenses[0])).hexdigest(),
                          LICENSE_SHA256)
@@ -48,10 +51,11 @@ class DistributionSmoke(unittest.TestCase):
         self.assertEqual(info["Name"], "logifos")
         self.assertEqual(info["Version"], VERSION)
         self.assertEqual(info["Requires-Python"], ">=3.9")
-        self.assertEqual(info["License"], "MIT")
+        self.assertEqual(info["License-Expression"], "MIT")
         wheel = BytesParser().parsebytes(self.wheel.read(DIST_INFO + "WHEEL"))
-        self.assertEqual(wheel["Root-Is-Purelib"], "true")
-        self.assertEqual(wheel["Tag"], "py3-none-any")
+        self.assertEqual(wheel["Root-Is-Purelib"], "false")
+        self.assertNotEqual(wheel["Tag"], "py3-none-any",
+                            "the wheel carries the compiled extension")
 
     def test_record_covers_every_file_with_matching_hashes_and_sizes(self):
         record = DIST_INFO + "RECORD"
@@ -86,6 +90,15 @@ class DistributionSmoke(unittest.TestCase):
         self.assertEqual(len(installed_licenses), 1)
         self.assertEqual(hashlib.sha256(distribution.locate_file(installed_licenses[0]).read_bytes()).hexdigest(),
                          LICENSE_SHA256)
+
+    def test_the_installed_extension_is_the_default_tier(self):
+        import logifos
+
+        context = logifos.NativeContext()
+        self.assertEqual(context.tier, "extension")
+        self.assertTrue(context.engine_version)
+        capabilities = logifos.negotiate(context=context)
+        self.assertEqual(capabilities["kind"], "capabilities")
 
     def test_installed_explicit_library_selection_refuses_missing_library(self):
         import logifos
