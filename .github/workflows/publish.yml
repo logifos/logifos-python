@@ -54,9 +54,13 @@ jobs:
         shell: bash
         run: |
           ls dist
-          for pattern in manylinux_.*_x86_64 manylinux_.*_aarch64 musllinux_.*_aarch64 \
-            macosx_.* win_amd64 win_arm64 win32; do
-            if ! ls dist/*-"$pattern".whl >/dev/null 2>&1; then
+          for pattern in 'manylinux*_x86_64' 'manylinux*_aarch64' 'musllinux*_aarch64' \
+            'macosx_*' 'win_amd64' 'win_arm64' 'win32'; do
+            found=false
+            for wheel in dist/*.whl; do
+              [[ $(basename "$wheel") == *-$pattern.whl ]] && found=true
+            done
+            if [ "$found" != true ]; then
               echo "missing wheel for platform: $pattern"
               exit 1
             fi
