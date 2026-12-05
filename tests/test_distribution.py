@@ -54,8 +54,10 @@ class DistributionSmoke(unittest.TestCase):
                       if name.startswith("logifos/_logifos_native.")
                       and name.endswith((".so", ".pyd"))]
         self.assertEqual(len(extensions), 1, "wheel must carry the compiled extension")
+        # maturin attaches the native crate's CycloneDX SBOM; a repaired
+        # musllinux wheel carries more than one
         sboms = [name for name in self.names if name.startswith(DIST_INFO + "sboms/")]
-        self.assertLessEqual(len(sboms), 1)
+        self.assertTrue(all(name.endswith(".json") for name in sboms), sboms)
         # auditwheel vendors the libraries a musllinux wheel may not assume
         # (libgcc_s) next to the package
         vendored = [name for name in self.names if name.startswith("logifos.libs/")]
