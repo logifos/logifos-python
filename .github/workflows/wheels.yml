@@ -29,6 +29,12 @@ on:
 permissions:
   contents: read
 
+# A new push to the same ref supersedes the run in flight: the QEMU legs
+# take close to half an hour and must not stack behind stale commits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # -- native runners ----------------------------------------------------
   build-native:
@@ -138,9 +144,9 @@ jobs:
   # toolchain, maturin builds natively for the emulated host, and the
   # suite replays through the installed wheel. The ctypes tier is not
   # smoked here (no engine cdylib is built under emulation); the native
-  # runners cover it. These tiers are green-watch on this package: each
-  # is allow_fail until it has been observed green, then it is made
-  # required.
+  # runners cover it. The pinned-image tiers are required (each was
+  # observed green before it was made so); the riscv64 tier stays
+  # green-watch because its image tag floats.
   build-emulated:
     name: Wheel ${{ matrix.dist }} (emulated)
     runs-on: ubuntu-latest
@@ -152,21 +158,18 @@ jobs:
           - arch: linux/arm/v7
             image: quay.io/pypa/musllinux_1_2_armv7l:2026.11.07-1
             dist: musllinux-armv7l
-            allow_fail: true # green-watch first
           - arch: linux/ppc64le
             image: quay.io/pypa/manylinux_2_28_ppc64le:2026.11.07-1
             dist: manylinux-ppc64le
-            allow_fail: true # green-watch first
           - arch: linux/s390x
             image: quay.io/pypa/manylinux_2_28_s390x:2026.11.07-1
             dist: manylinux-s390x
-            allow_fail: true # green-watch first
           - arch: linux/riscv64
             # the glibc riscv64 images left quay entirely (every date,
             # including latest, 404s) - the tier ships musl-only
             image: quay.io/pypa/musllinux_1_2_riscv64:latest
             dist: musllinux-riscv64
-            allow_fail: true # rustc under qemu-riscv64: runtime unobserved
+            allow_fail: true # the image tag floats: green-watch
     steps:
       - uses: actions/checkout@v4
       - name: Set up QEMU
