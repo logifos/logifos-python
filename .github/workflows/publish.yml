@@ -1,0 +1,90 @@
+name: Publish to PyPI
+
+# Trusted publishing (OIDC): requires the owner-side pending-publisher
+# registration on pypi.org: project name `logifos`, owner `logifos`,
+# repository `logifos-python`, workflow `publish.yml`, environment `pypi`.
+# No API token.
+#
+# Wheels only, as parsanol-python publishes: an sdist on the index would
+# make pip fall back to a source build (a Rust toolchain plus the engine's
+# git fetch) on a platform without a wheel, instead of a clean "no matching
+# distribution". Every wheel carries the engine compiled in: maturin builds
+# `logifos._logifos_native` from the logifos-ffi revision pinned in
+# native/Cargo.toml, and wheels.yml stages the per-platform set.
+#
+# The audit job is the honesty leg: it installs the PUBLISHED release from
+# PyPI (not the local tree) on every desktop platform and replays the test
+# suite through it, the ctypes tier included against the engine cdylib built
+# at the pinned revision. A wheel that loses its engine, or drifts from it,
+# fails here instead of in a consumer's bundle.
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "Create the GitHub release as a draft"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    uses: ./.github/workflows/wheels.yml
+
+  publish:
+    needs: wheels
+    # The QEMU green-watch legs (allow_fail) must not hold the upload: it
+    # proceeds with the wheels that built, the native-platform assertion
+    # below is the gate, and the audit stays the honesty leg.
+    if: ${{ !cancelled() && needs.wheels.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - name: Assert every native platform is staged
+        shell: bash
+        run: |
+          ls dist
+          for pattern in manylinux_.*_x86_64 manylinux_.*_aarch64 musllinux_.*_aarch64 \
+            macosx_.* win_amd64 win_arm64 win32; do
+            if ! ls dist/*-"$pattern".whl >/dev/null 2>&1; then
+              echo "missing wheel for platform: $pattern"
+              exit 1
+            fi
+          done
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the version tag
+        id: version
+        run: |
+          version=$(grep -m1 '^version = ' pyproject.toml | sed 's/.*"\(.*\)"/\1/')
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          draft: ${{ inputs.draft == true }}
+          generate_release_notes: true

@@ -29,20 +29,49 @@ def native(library_path):
 
 
 @pytest.fixture
+def capabilities(native):
+    return logifos.negotiate(context=native)
+
+
+@pytest.fixture
 def contract():
     # A fresh descriptor exercises envelope validation, not model qualification.
     return {'origin': 'urn:test:formula', 'revision': 'a' * 40,
             'schema_path': 'formula.schema.json', 'sha256': 'b' * 64}
 
 
-def test_negotiate_native_capabilities(native):
-    assert (native.abi_version, native.schema_version, native.features & 7) == (1, 1, 3)
+@pytest.fixture
+def parsed(native, capabilities):
+    result = native.request({'abi_version': 1, 'schema_version': 1, 'op': 'parse',
+                             'format': 'mathml', 'source': '<math><mi>x</mi></math>'})
+    assert result['formula_contract'] == capabilities['formula_contract']
+    return result
+
+
+@pytest.fixture
+def fonts():
+    # A well-formed envelope whose bytes are not a font: negotiation and the
+    # contract check accept it, only the layout's font provider refuses it.
+    return {'fonts': [logifos.font_resource('math', bytearray(b'\x00\xff\x01fresh-resource'),
+                                            face_index=2)],
+            'fallback_order': ['math']}
+
+
+def test_negotiate_native_capabilities(native, capabilities):
+    assert (native.abi_version, native.schema_version, native.features & 7) == (1, 1, 7)
     assert native.engine_version
-    result = logifos.negotiate(context=native)
-    assert result['kind'] == 'capabilities'
-    assert result['implemented_operations'] == result['outputs'] == []
-    assert result['formula_contract'] is result['syntax_contract'] is None
-    assert result['limits']['request_bytes'] == 8388608
+    assert capabilities['kind'] == 'capabilities'
+    assert capabilities['implemented_operations'] == ['negotiate', 'parse', 'render']
+    assert capabilities['outputs'] == ['svg']
+    assert set(capabilities['formula_contract']) == {'origin', 'revision', 'schema_path', 'sha256'}
+    assert capabilities['syntax_contract'] is None
+    assert capabilities['limits']['request_bytes'] == 8388608
+
+
+def test_parse_native_returns_the_model_under_the_negotiated_contract(parsed, capabilities):
+    assert set(parsed) == {'model', 'formula_contract'}
+    assert parsed['formula_contract'] == capabilities['formula_contract']
+    assert set(parsed['model']) == {'class', 'fields'}
 
 
 @pytest.mark.parametrize('payload,code', [(b'', 'INVALID_JSON'), (b'\xff', 'INVALID_UTF8'),
@@ -65,25 +94,42 @@ def test_bytes_native_raw_envelope_and_input_independence(native):
 
 
 def test_unicode_native_counts_utf8_bytes(native):
+    # a decomposed e-acute: four characters, nine UTF-8 bytes
     request = {'abi_version': 1, 'schema_version': 1, 'op': 'parse', 'format': 'mathml',
-               'source': 'αe\u0301𝛽', 'options': {'limits': {'source_bytes': 8}}}
+               'source': 'αé𝛽', 'options': {'limits': {'source_bytes': 8}}}
     assert len(request['source']) == 4 and len(request['source'].encode('utf-8')) == 9
     with pytest.raises(logifos.ResourceLimitError) as caught:
         native.request(request)
     assert (caught.value.code, caught.value.path) == ('RESOURCE_LIMIT', '/source')
+    # Nine bytes pass the limit; the text is still not MathML.
     request['options']['limits']['source_bytes'] = 9
-    with pytest.raises(logifos.OperationNotImplementedError) as caught:
+    with pytest.raises(logifos.InvalidRequestError) as caught:
         native.request(request)
-    assert caught.value.path == '/op'
+    assert (caught.value.code, caught.value.path) == ('INVALID_SOURCE', '/source')
+    assert 'parse failed' in caught.value.message
 
 
-@pytest.mark.parametrize('fmt,exception,code,path', [
-    ('svg', logifos.OperationNotImplementedError, 'NOT_IMPLEMENTED', '/op'),
-    ('png', logifos.UnsupportedOutputError, 'UNSUPPORTED_OUTPUT', '/output'),
+def test_refusal_native_transform_keeps_its_message(native):
+    with pytest.raises(logifos.InvalidRequestError) as caught:
+        native.request({'abi_version': 1, 'schema_version': 1, 'op': 'parse', 'format': 'mathml',
+                        'source': '<math><mfrac><mi>a</mi></mfrac></math>'})
+    assert (caught.value.code, caught.value.path) == ('TRANSFORM_FAILED', '/source')
+    assert 'transform failed' in caught.value.message
+
+
+@pytest.mark.parametrize('fmt,pinned,with_fonts,exception,code,path', [
+    # the font count is checked before the contract and the model
+    ('svg', False, False, logifos.FontError, 'MISSING_FONT', '/options/fonts'),
+    ('png', False, False, logifos.UnsupportedOutputError, 'UNSUPPORTED_OUTPUT', '/output'),
+    ('svg', False, True, logifos.ContractError, 'UNSUPPORTED_CONTRACT', '/formula_contract'),
+    ('svg', True, True, logifos.InvalidRequestError, 'INVALID_FORMULA', '/formula'),
 ])
-def test_refusal_native_render_details(native, contract, fmt, exception, code, path):
+def test_refusal_native_render_details(native, capabilities, contract, fonts, fmt, pinned,
+                                       with_fonts, exception, code, path):
     with pytest.raises(exception) as caught:
-        logifos.render({'opaque': 'α'}, fmt, context=native, formula_contract=contract)
+        logifos.render({'opaque': 'α'}, fmt, context=native,
+                       formula_contract=capabilities['formula_contract'] if pinned else contract,
+                       options=fonts if with_fonts else None)
     error = caught.value
     assert (error.code, error.path, error.stage) == (code, path, 'contract')
     assert error.message and error.code in str(error)
@@ -95,6 +141,19 @@ def test_refusal_native_missing_contract_is_not_invented(native):
     assert caught.value.path == '/formula_contract'
 
 
+@pytest.mark.parametrize('sha256,code,path', [
+    (None, 'INVALID_FONT', '/options/fonts'),
+    ('0' * 64, 'FONT_HASH_MISMATCH', '/options/fonts/0/sha256'),
+])
+def test_refusal_native_font_bytes(native, parsed, fonts, sha256, code, path):
+    assert native.negotiate(options=fonts)['kind'] == 'capabilities'
+    if sha256:
+        fonts['fonts'][0]['sha256'] = sha256
+    with pytest.raises(logifos.FontError) as caught:
+        native.render(parsed['model'], formula_contract=parsed['formula_contract'], options=fonts)
+    assert (caught.value.code, caught.value.path) == (code, path)
+
+
 def test_bytes_native_font_identity_and_per_call_options(native):
     data = bytearray(b'\x00\xff\x01fresh-resource')
     font = logifos.font_resource('math', data, face_index=2)
@@ -103,13 +162,11 @@ def test_bytes_native_font_identity_and_per_call_options(native):
     assert font['face_index'] == 2
     options = {'fonts': [font], 'fallback_order': ['math'], 'color': '#102030'}
     before = json.dumps(options)
-    with pytest.raises(logifos.OperationNotImplementedError) as caught:
-        native.negotiate(options=options)
-    assert caught.value.path == '/options/fonts'
+    assert native.negotiate(options=options)['kind'] == 'capabilities'
     assert json.dumps(options) == before
-    assert native.negotiate()['limits']['source_bytes'] == 1048576
+    assert native.negotiate()['limits']['source_bytes'] == 65536
     assert native.negotiate(options={'limits': {'source_bytes': 4}})['limits']['source_bytes'] == 4
-    assert native.negotiate()['limits']['source_bytes'] == 1048576
+    assert native.negotiate()['limits']['source_bytes'] == 65536
     with pytest.raises(logifos.InvalidRequestError) as caught:
         native.negotiate(options={'unknown': True})
     assert caught.value.code == 'UNKNOWN_OPTION'
@@ -142,7 +199,7 @@ def test_repeated_cleanup_native_success_refusal_and_copy_failure(native, contra
     monkeypatch.setattr(native, '_free', record_free)
     for _ in range(200):
         assert native.negotiate()['kind'] == 'capabilities'
-        with pytest.raises(logifos.OperationNotImplementedError):
+        with pytest.raises(logifos.FontError):
             native.render({}, formula_contract=contract)
     assert len(freed) == 400 and all(ptr and size for ptr, size in freed)
     with monkeypatch.context() as patch:

@@ -1,7 +1,12 @@
 """Qualify a built wheel and its installed runtime outside the source tree.
 
-Run with the target environment's Python, using -I and an external working
-directory: python -I /checkout/tests/test_distribution.py /path/to/logifos.whl
+Standalone, with the target environment's Python, using -I and an external
+working directory:
+
+    python -I test_distribution.py /path/to/logifos.whl
+
+Under pytest the same checks run when LOGIFOS_TEST_WHEEL names the wheel,
+from a working directory outside the checkout, and are skipped otherwise.
 """
 
 import base64
@@ -10,22 +15,34 @@ from email.parser import BytesParser
 import hashlib
 from importlib import metadata
 import io
+import os
 from pathlib import Path
+import re
 import sys
 import unittest
 import zipfile
 
 
-VERSION = "0.1.0"
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: python -I test_distribution.py /path/to/logifos.whl")
+    WHEEL_PATH = sys.argv.pop()
+else:
+    WHEEL_PATH = os.environ.get("LOGIFOS_TEST_WHEEL")
+
+# The wheel must carry the version this checkout declares.
+VERSION = re.search(r'^version = "([^"]+)"',
+                    (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+                        encoding="utf-8"), re.M).group(1)
 DIST_INFO = "logifos-{}.dist-info/".format(VERSION)
 LICENSE_SHA256 = "2d0f8a412f45f64d0e2bba4f9592907371613f219fe01f2e7a88c0381a672d07"
-WHEEL_PATH = None
 
 
+@unittest.skipIf(WHEEL_PATH is None, "set LOGIFOS_TEST_WHEEL to qualify a wheel")
 class DistributionSmoke(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.wheel = zipfile.ZipFile(WHEEL_PATH)
+        cls.wheel = zipfile.ZipFile(os.fspath(WHEEL_PATH))
         cls.addClassCleanup(cls.wheel.close)
         cls.names = cls.wheel.namelist()
 
@@ -111,7 +128,4 @@ class DistributionSmoke(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python -I test_distribution.py /path/to/logifos.whl")
-    WHEEL_PATH = Path(sys.argv.pop()).resolve(strict=True)
     unittest.main(verbosity=2)

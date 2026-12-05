@@ -81,11 +81,16 @@ _ERROR_TYPES = {
     "UNSUPPORTED_OUTPUT": UnsupportedOutputError,
     "RESOURCE_LIMIT": ResourceLimitError,
     **dict.fromkeys(("INVALID_UTF8", "INVALID_JSON", "INVALID_REQUEST",
-                     "UNSUPPORTED_ABI", "UNSUPPORTED_SCHEMA", "UNKNOWN_OPTION"),
+                     "UNSUPPORTED_ABI", "UNSUPPORTED_SCHEMA", "UNKNOWN_OPTION",
+                     "INVALID_SOURCE", "TRANSFORM_FAILED", "WIRE_FAILED",
+                     "INVALID_FORMULA"),
                     InvalidRequestError),
     **dict.fromkeys(("INVALID_FONT", "FONT_HASH_MISMATCH", "MISSING_FONT",
-                     "MISSING_GLYPH"), FontError),
-    **dict.fromkeys(("UNPINNED_CONTRACT", "CONTRACT_MISMATCH"), ContractError),
+                     "MISSING_GLYPH", "MISSING_METRICS"),
+                    FontError),
+    **dict.fromkeys(("UNPINNED_CONTRACT", "CONTRACT_MISMATCH",
+                     "UNSUPPORTED_CONTRACT"),
+                    ContractError),
 }
 
 

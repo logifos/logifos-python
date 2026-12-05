@@ -80,23 +80,33 @@ using the selection rules above. There is no mutable process-wide context.
 
 ## Installed-package checks
 
-Build the wheel with `maturin build --release`, install it into a separate
-virtual environment, and run checks from outside the source checkout. The
-extension rides the wheel, so the compiled-tier checks run without any
-environment variable. Set `LOGIFOS_TEST_LIBRARY` to a matching cdylib for the
-ctypes tier's integration checks. Use isolated Python imports and disable
-pytest's cache:
+CI builds the engine cdylib at the revision `native/Cargo.toml` pins and sets
+`LOGIFOS_TEST_LIBRARY` to it, so the ctypes tier's integration checks run
+against the same engine as the compiled tier. Without it they are skipped, and
+the compiled-tier and fixed-response checks still run. With the package
+installed (editable or from a wheel), from the checkout:
 
 ```sh
-python -B -I -m pytest --import-mode=importlib -p no:cacheprovider \
-  "$checkout/tests/test_extension.py" \
-  "$checkout/tests/test_render.py" "$checkout/tests/test_native_runtime.py"
-python -B -I "$checkout/tests/test_distribution.py" "$wheel"
+LOGIFOS_TEST_LIBRARY=/path/to/liblogifos_ffi.so python -m pytest tests -q
 ```
 
-Here `checkout` and `wheel` identify the source checkout and built wheel.
-Without `LOGIFOS_TEST_LIBRARY`, the ctypes integration checks are skipped; the
-compiled-tier and fixed-response checks still run. Those fixed responses test
-Python encoding and ownership only. Native tests establish negotiation, UTF-8
-byte limits, typed refusals, per-call options, independent contexts and repeated
+A built wheel is qualified from outside the source checkout: install it into a
+separate virtual environment, name it with `LOGIFOS_TEST_WHEEL`, and run the
+same suite from another directory, or use the standalone form with isolated
+imports:
+
+```sh
+python -m pip install dist/*.whl pytest
+cd "$(mktemp -d)"
+LOGIFOS_TEST_WHEEL=/path/to/logifos-0.1.0-*.whl \
+LOGIFOS_TEST_LIBRARY=/path/to/liblogifos_ffi.so \
+  python -m pytest -p no:cacheprovider "$checkout/tests" -q
+python -I "$checkout/tests/test_distribution.py" /path/to/logifos-0.1.0-*.whl
+```
+
+Here `checkout` names the source checkout. The distribution checks compare the
+wheel and the installed distribution with this checkout's `pyproject.toml`;
+without `LOGIFOS_TEST_WHEEL` they are skipped. The fixed responses test Python
+encoding and ownership only. Native tests establish negotiation, UTF-8 byte
+limits, typed refusals, per-call options, independent contexts and repeated
 cleanup.
