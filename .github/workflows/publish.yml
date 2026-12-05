@@ -65,7 +65,84 @@ jobs:
               exit 1
             fi
           done
+      # A re-run after a published upload (to replay the audit) must pass
+      # here: the files PyPI already holds are skipped, not rejected.
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  audit:
+    name: Audit the published wheel
+    needs: publish
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            lib: liblogifos_ffi.so
+          - os: macos-15
+            lib: liblogifos_ffi.dylib
+          - os: windows-2022
+            lib: logifos_ffi.dll
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the engine revision the extension is pinned to
+        id: engine
+        shell: bash
+        run: |
+          echo "rev=$(grep -o 'rev = "[0-9a-f]*"' native/Cargo.toml | head -1 | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: logifos/logifos-rs
+          ref: ${{ steps.engine.outputs.rev }}
+          path: logifos-rs
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the engine cdylib at the pinned revision
+        run: cargo build --locked -p logifos-ffi --release
+        working-directory: logifos-rs
+      - name: Install the PUBLISHED release from PyPI
+        shell: bash
+        # The CDN can lag the upload by a few seconds; retry, do not fail
+        # on the first 404.
+        run: |
+          for attempt in $(seq 1 12); do
+            python -m pip install --upgrade --no-cache-dir logifos pytest && break
+            echo "attempt $attempt: not visible yet; retrying"
+            sleep 15
+          done
+          python -m pip show logifos
+      - name: Fetch the published wheel as published
+        shell: bash
+        run: |
+          python -m pip download --no-deps --only-binary=:all: --no-cache-dir logifos -d "$RUNNER_TEMP/wheel"
+      - name: The installed version is this commit's version
+        shell: bash
+        run: |
+          python - <<'PY'
+          import importlib.metadata as m
+          import pathlib
+          import re
+          want = re.search(
+              r'^version = "([^"]+)"',
+              pathlib.Path("pyproject.toml").read_text(),
+              re.M,
+          ).group(1)
+          got = m.version("logifos")
+          assert got == want, f"PyPI served {got}, this commit is {want}"
+          print("audited logifos", got)
+          PY
+      - name: Replay the suite through the published wheel, the ctypes tier included
+        shell: bash
+        run: |
+          wheel=$(ls "$RUNNER_TEMP"/wheel/*.whl)
+          cd "$RUNNER_TEMP"
+          LOGIFOS_TEST_WHEEL="$wheel" \
+          LOGIFOS_TEST_LIBRARY="$GITHUB_WORKSPACE/logifos-rs/target/release/${{ matrix.lib }}" \
+            python -m pytest -p no:cacheprovider "$GITHUB_WORKSPACE/tests" -q
 
   github-release:
     name: GitHub release
