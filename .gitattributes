@@ -1,0 +1,3 @@
+# Wheels are built from the checkout on every platform: the text files
+# they carry (LICENSE.txt, README.md) keep one byte form everywhere.
+* text=auto eol=lf
