@@ -15,7 +15,7 @@ crate-type = ["cdylib"]
 logifos-ffi = { git = "https://github.com/logifos/logifos-rs", rev = "f610232c4f9e2d788eca934fd221730a100bbd5f", features = [
     "python-extension",
 ] }
-pyo3 = { version = "0.29", features = ["extension-module"] }
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py39"] }
 
 [profile.release]
 codegen-units = 1
