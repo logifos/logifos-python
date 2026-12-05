@@ -56,9 +56,14 @@ class DistributionSmoke(unittest.TestCase):
         self.assertEqual(len(extensions), 1, "wheel must carry the compiled extension")
         sboms = [name for name in self.names if name.startswith(DIST_INFO + "sboms/")]
         self.assertLessEqual(len(sboms), 1)
+        # auditwheel vendors the libraries a musllinux wheel may not assume
+        # (libgcc_s) next to the package
+        vendored = [name for name in self.names if name.startswith("logifos.libs/")]
+        self.assertTrue(all(name.endswith(".so.1") for name in vendored), vendored)
         expected = {"logifos/__init__.py", "logifos/_runtime.py", extensions[0], licenses[0]}
         expected.update(DIST_INFO + name for name in ("METADATA", "WHEEL", "RECORD"))
         expected.update(sboms)
+        expected.update(vendored)
         self.assertEqual(set(self.names), expected)
         self.assertEqual(hashlib.sha256(self.wheel.read(licenses[0])).hexdigest(),
                          LICENSE_SHA256)
