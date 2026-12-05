@@ -12,6 +12,14 @@ _ABI_VERSION = 1
 _SCHEMA_VERSION = 1
 _REQUIRED_FEATURES = 1 | 2  # Buffer-v1 and JSON-v1.
 
+# The compiled tier: the wheel's PyO3 extension over the engine transport.
+# The ctypes tier below serves an external cdylib when the extension is
+# absent, the way logifos-ruby falls back from its MRI extension.
+try:
+    from . import _logifos_native as _extension
+except ImportError:  # pragma: no cover - the pure-Python fallback
+    _extension = None
+
 
 class LogifosError(Exception):
     """Base for native loading, transport and engine failures."""
@@ -139,15 +147,28 @@ def _result(data):
 
 
 class NativeContext:
-    """Own one loaded library and its matching request/free functions.
+    """Own one engine transport: the compiled extension, or an external library.
 
-    An explicit path, including LOGIFOS_LIBRARY_PATH, is authoritative. Without
-    either, the system loader is queried for logifos_ffi. No library is bundled.
+    The wheel's PyO3 extension serves when it loaded and no path was selected.
+    An explicit path, including LOGIFOS_LIBRARY_PATH, is authoritative for the
+    ctypes tier; without either, the system loader is queried for logifos_ffi.
     """
 
     def __init__(self, library_path=None):
         if library_path is None:
             library_path = os.environ.get("LOGIFOS_LIBRARY_PATH")
+        self._extension = None
+        if library_path is None and _extension is not None:
+            self.tier = "extension"
+            self.library_path = getattr(_extension, "__file__", None)
+            self.abi_version = int(_extension.abi_version())
+            self.schema_version = int(_extension.schema_version())
+            self.features = int(_extension.features())
+            self.engine_version = _extension.engine_version()
+            self._check_versions()
+            self._extension = _extension
+            return
+        self.tier = "cdylib"
         explicit = library_path is not None
         if library_path is None:
             library_path = find_library("logifos_ffi")
@@ -168,13 +189,8 @@ class NativeContext:
             self.schema_version = self._library.logifos_schema_version()
             self.features = self._library.logifos_features()
             version = self._library.logifos_engine_version()
-            if self.abi_version != _ABI_VERSION or self.schema_version != _SCHEMA_VERSION:
-                raise NativeLibraryError("native ABI and schema versions must both be 1")
-            if self.features & _REQUIRED_FEATURES != _REQUIRED_FEATURES:
-                raise NativeLibraryError("native library requires buffer-v1 and JSON-v1 features")
-            if not version:
-                raise NativeLibraryError("native engine version is missing")
             self.engine_version = version.decode("utf-8")
+            self._check_versions()
             self._request = self._library.logifos_request_v1
             self._request.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
                                       ctypes.POINTER(_Buffer)]
@@ -184,6 +200,14 @@ class NativeContext:
         except (OSError, AttributeError, ValueError) as error:
             raise NativeLibraryError(f"cannot use native library: {error}") from error
 
+    def _check_versions(self):
+        if self.abi_version != _ABI_VERSION or self.schema_version != _SCHEMA_VERSION:
+            raise NativeLibraryError("native ABI and schema versions must both be 1")
+        if self.features & _REQUIRED_FEATURES != _REQUIRED_FEATURES:
+            raise NativeLibraryError("native library requires buffer-v1 and JSON-v1 features")
+        if not self.engine_version:
+            raise NativeLibraryError("native engine version is missing")
+
     def request_bytes(self, payload) -> bytes:
         """Copy a raw JSON envelope, raising for transport or buffer failures.
 
@@ -191,6 +215,16 @@ class NativeContext:
         fails. The input copy stays alive and unchanged until the call returns.
         """
         payload = _bytes(payload)
+        if self._extension is not None:
+            # The extension copies the reply into Python-owned bytes and frees
+            # the transport allocation before returning; None is a refusal of
+            # the arguments themselves, before any JSON response exists.
+            reply = self._extension.request_v1(payload)
+            if reply is None:
+                raise TransportError(1)
+            if not reply:
+                raise ProtocolError("native transport returned an empty response")
+            return bytes(reply)
         source = (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload)
         response = _Buffer()
         status = self._request(source, len(payload), ctypes.byref(response))

@@ -1,2 +1,7 @@
 __pycache__/
 *.egg-info/
+native/target/
+dist/
+# The extension maturin drops into the package on an editable build.
+src/logifos/_logifos_native*.so
+src/logifos/_logifos_native*.pyd
