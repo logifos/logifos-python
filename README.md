@@ -98,10 +98,10 @@ imports:
 ```sh
 python -m pip install dist/*.whl pytest
 cd "$(mktemp -d)"
-LOGIFOS_TEST_WHEEL=/path/to/logifos-0.1.0-*.whl \
+LOGIFOS_TEST_WHEEL=/path/to/logifos-0.1.1-*.whl \
 LOGIFOS_TEST_LIBRARY=/path/to/liblogifos_ffi.so \
   python -m pytest -p no:cacheprovider "$checkout/tests" -q
-python -I "$checkout/tests/test_distribution.py" /path/to/logifos-0.1.0-*.whl
+python -I "$checkout/tests/test_distribution.py" /path/to/logifos-0.1.1-*.whl
 ```
 
 Here `checkout` names the source checkout. The distribution checks compare the
