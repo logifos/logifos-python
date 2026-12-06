@@ -106,12 +106,17 @@ jobs:
         working-directory: logifos-rs
       - name: Install the PUBLISHED release from PyPI
         shell: bash
-        # The CDN can lag the upload by a few seconds; retry, do not fail
-        # on the first 404.
+        # The CDN can lag the upload by a few seconds. Retry until it serves
+        # this release: an older version installs successfully too, so a
+        # successful install alone proves nothing (the 0.1.1 Linux audit met
+        # exactly that, and its version check had to catch it).
         run: |
+          want=$(grep -m1 '^version = ' pyproject.toml | sed 's/.*"\(.*\)"/\1/')
           for attempt in $(seq 1 12); do
-            python -m pip install --upgrade --no-cache-dir logifos pytest && break
-            echo "attempt $attempt: not visible yet; retrying"
+            python -m pip install --upgrade --no-cache-dir logifos pytest
+            served=$(python -c 'import importlib.metadata as m; print(m.version("logifos"))')
+            [ "$served" = "$want" ] && break
+            echo "attempt $attempt: PyPI serves $served, waiting for $want"
             sleep 15
           done
           python -m pip show logifos
